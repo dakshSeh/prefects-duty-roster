@@ -29,12 +29,15 @@ export const NAMES_POOL = [
   'Vibhuti', 'Darika', 'Nishu', 'Aryaveer', 'Geneus'
 ];
 
+import type { SpecialRole } from './roles';
+
 export interface DutyAssignment {
   id?: string;
   section: string;
   location: string;
   prefect_name: string;
   sort_order: number;
+  special_role?: SpecialRole | null;
 }
 
 export function shuffle<T>(array: T[]): T[] {

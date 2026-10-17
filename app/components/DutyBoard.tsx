@@ -4,12 +4,17 @@ import { useState, useEffect, useCallback } from 'react';
 import { fetchDutyAssignments, saveDutyAssignments } from '@/app/actions';
 import { generateRandomAssignments, SECTION_ORDER, NAMES_POOL } from '@/lib/data';
 import type { DutyAssignment } from '@/lib/data';
+import type { SpecialRole } from '@/lib/roles';
 import PasscodeModal from './PasscodeModal';
+import RoleBadge from './RoleBadge';
+import RolePicker from './RolePicker';
+import RolesGlossary from './RolesGlossary';
 
 export default function DutyBoard() {
   const [assignments, setAssignments] = useState<DutyAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [passcodeHash, setPasscodeHash] = useState<string | null>(null);
   const [showPasscodeModal, setShowPasscodeModal] = useState(false);
@@ -74,11 +79,23 @@ export default function DutyBoard() {
       [shuffledNames[i], shuffledNames[j]] = [shuffledNames[j], shuffledNames[i]];
     }
 
+    // Preserve special role assigned to each prefect so it moves with them
+    const roleByPrefect: Record<string, SpecialRole | null> = {};
+    assignments.forEach((a) => {
+      if (a.special_role && a.prefect_name) {
+        roleByPrefect[a.prefect_name] = a.special_role;
+      }
+    });
+
     // Apply shuffled names in order, cycling if necessary
-    const newAssignments = assignments.map((assignment, index) => ({
-      ...assignment,
-      prefect_name: shuffledNames[index % shuffledNames.length]
-    }));
+    const newAssignments = assignments.map((assignment, index) => {
+      const assignedName = shuffledNames[index % shuffledNames.length];
+      return {
+        ...assignment,
+        prefect_name: assignedName,
+        special_role: roleByPrefect[assignedName] || null,
+      };
+    });
 
     setAssignments(newAssignments);
     setSaveStatus('idle');
@@ -87,12 +104,20 @@ export default function DutyBoard() {
   const handleSave = async () => {
     if (!isEditing || !passcodeHash) return;
     setSaveStatus('saving');
-    const { success } = await saveDutyAssignments(assignments, passcodeHash);
-    if (success) {
+    setNotice(null);
+
+    const res = await saveDutyAssignments(assignments, passcodeHash);
+    if (res.success) {
       setSaveStatus('saved');
+      if (res.warning) {
+        setNotice(res.warning);
+      }
       setTimeout(() => setSaveStatus('idle'), 3000);
     } else {
       setSaveStatus('error');
+      if (res.error) {
+        setNotice(`Save failed: ${res.error}`);
+      }
     }
   };
 
@@ -100,11 +125,39 @@ export default function DutyBoard() {
     if (!isEditing) return;
     const newAssignments = [...assignments];
     const sectionIndex = newAssignments.findIndex(a => a.section === section && newAssignments.filter(x=>x.section===section).indexOf(a) === idx);
-    if(sectionIndex !== -1) {
-        newAssignments[sectionIndex] = { ...newAssignments[sectionIndex], [field]: value };
-        setAssignments(newAssignments);
-        setSaveStatus('idle');
+    if (sectionIndex !== -1) {
+      newAssignments[sectionIndex] = { ...newAssignments[sectionIndex], [field]: value };
+      setAssignments(newAssignments);
+      setSaveStatus('idle');
     }
+  };
+
+  // Assign special role to a specific row
+  // Rule 1: One row can have at most one symbol
+  // Rule 2: One symbol cannot be repeated across the list (reassigning transfers it)
+  // Rule 3: Clicking the active symbol toggles it off
+  const assignRoleToRow = (section: string, idx: number, newRole: SpecialRole | null) => {
+    if (!isEditing) return;
+
+    setAssignments((prev) => {
+      const sectionMatches = prev.filter((a) => a.section === section);
+      const targetRow = sectionMatches[idx];
+      if (!targetRow) return prev;
+
+      return prev.map((item) => {
+        // If this is the target row:
+        if (item === targetRow) {
+          return { ...item, special_role: newRole };
+        }
+        // If another row had this role (and newRole is not null), clear it:
+        if (newRole && item.special_role === newRole) {
+          return { ...item, special_role: null };
+        }
+        return item;
+      });
+    });
+
+    setSaveStatus('idle');
   };
 
   const addRow = (section: string) => {
@@ -115,6 +168,7 @@ export default function DutyBoard() {
       location: 'New Location',
       prefect_name: 'Assign Name',
       sort_order: newAssignments.filter((a) => a.section === section).length,
+      special_role: null,
     });
     setAssignments(newAssignments);
     setSaveStatus('idle');
@@ -195,6 +249,13 @@ export default function DutyBoard() {
         </button>
       </div>
 
+      {notice && (
+        <div className="system-notice no-print">
+          <span>ℹ️ {notice}</span>
+          <button className="notice-close-btn" onClick={() => setNotice(null)}>×</button>
+        </div>
+      )}
+
       <div id="duty-sections">
         {SECTION_ORDER.map((section) => {
           const sectionAssignments = assignments.filter((a) => a.section === section);
@@ -208,14 +269,19 @@ export default function DutyBoard() {
                   <thead>
                     <tr>
                       <th style={{ width: '40px' }} className="no-print">#</th>
-                      <th>Location</th>
+                      <th style={{ width: '38%' }}>Location</th>
                       <th>Assigned Prefect</th>
+                      {isEditing && (
+                        <th className="col-roles no-print" style={{ width: '230px' }}>
+                          Ceremonial Role
+                        </th>
+                      )}
                       {isEditing && <th className="col-actions no-print"></th>}
                     </tr>
                   </thead>
                   <tbody>
                     {sectionAssignments.map((duty, idx) => (
-                      <tr key={idx}>
+                      <tr key={idx} className={duty.special_role ? 'row-with-role' : ''}>
                         <td className="row-number no-print">{idx + 1}</td>
                         <td
                           className={isEditing ? 'cell-editable' : ''}
@@ -225,14 +291,31 @@ export default function DutyBoard() {
                         >
                           {duty.location}
                         </td>
-                        <td
-                          className={isEditing ? 'cell-editable' : ''}
-                          contentEditable={isEditing}
-                          suppressContentEditableWarning
-                          onBlur={(e) => updateDuty(section, idx, 'prefect_name', e.currentTarget.textContent || '')}
-                        >
-                          {duty.prefect_name}
+                        <td className="prefect-cell">
+                          <div className="prefect-name-container">
+                            <span
+                              className={`prefect-name-text ${isEditing ? 'cell-editable' : ''}`}
+                              contentEditable={isEditing}
+                              suppressContentEditableWarning
+                              onBlur={(e) => updateDuty(section, idx, 'prefect_name', e.currentTarget.textContent || '')}
+                            >
+                              {duty.prefect_name}
+                            </span>
+                            {duty.special_role && (
+                              <RoleBadge role={duty.special_role} size="sm" />
+                            )}
+                          </div>
                         </td>
+
+                        {isEditing && (
+                          <td className="col-roles no-print">
+                            <RolePicker
+                              currentRole={duty.special_role}
+                              onSelectRole={(newRole) => assignRoleToRow(section, idx, newRole)}
+                            />
+                          </td>
+                        )}
+
                         {isEditing && (
                           <td className="col-actions no-print">
                             <button
@@ -260,6 +343,9 @@ export default function DutyBoard() {
           );
         })}
       </div>
+
+      {/* Assembly Ceremonial Roles & Symbols Glossary */}
+      <RolesGlossary assignments={assignments} />
 
       {showPasscodeModal && (
         <PasscodeModal

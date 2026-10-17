@@ -81,7 +81,7 @@ export async function fetchDutyAssignments(): Promise<{
 export async function saveDutyAssignments(
   assignments: DutyAssignment[],
   passcodeHash: string
-): Promise<{ success: boolean; error?: string; versionId?: string }> {
+): Promise<{ success: boolean; error?: string; versionId?: string; warning?: string }> {
   try {
     // Verify passcode hash server-side
     const expectedHash = process.env.PASSCODE_HASH;
@@ -118,11 +118,30 @@ export async function saveDutyAssignments(
       location: a.location,
       prefect_name: a.prefect_name,
       sort_order: a.sort_order ?? idx,
+      special_role: a.special_role || null,
     }));
 
     const { error } = await supa.from('duty_assignments').insert(rows);
 
     if (error) {
+      // If special_role column doesn't exist yet in Supabase, retry without it and return notice
+      if (error.message?.includes('special_role') || error.message?.includes('column') || (error as any).code === '42703') {
+        const fallbackRows = assignments.map((a, idx) => ({
+          version_id: versionId,
+          section: a.section,
+          location: a.location,
+          prefect_name: a.prefect_name,
+          sort_order: a.sort_order ?? idx,
+        }));
+        const retry = await supa.from('duty_assignments').insert(fallbackRows);
+        if (!retry.error) {
+          return {
+            success: true,
+            versionId,
+            warning: 'Notice: Run the Supabase SQL to enable permanent special role saving: ALTER TABLE duty_assignments ADD COLUMN special_role TEXT;'
+          };
+        }
+      }
       return { success: false, error: error.message };
     }
 
@@ -293,5 +312,60 @@ export async function fetchSubmissionStats(
     return { data: stats };
   } catch (err) {
     return { data: null, error: String(err) };
+  }
+}
+
+// ============================================================
+// ROSTER INTELLIGENCE (Groq AI - Protected)
+// ============================================================
+export async function askRosterIntelligence(
+  prompt: string,
+  passcodeHash: string,
+  history: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = []
+): Promise<{ success: boolean; answer?: string; modelUsed?: string; error?: string }> {
+  try {
+    const expectedHash = process.env.PASSCODE_HASH;
+    let authorized = false;
+
+    if (expectedHash && passcodeHash === expectedHash) {
+      authorized = true;
+    } else {
+      try {
+        const supa = getServiceClient();
+        const { data: config } = await supa
+          .from('app_config')
+          .select('value')
+          .eq('key', 'passcode_hash')
+          .single();
+        if (config && passcodeHash === config.value) {
+          authorized = true;
+        }
+      } catch {
+        /* fall through */
+      }
+    }
+
+    if (!authorized) {
+      return { success: false, error: 'Unauthorized: Admin authentication required.' };
+    }
+
+    if (!prompt || prompt.trim() === '') {
+      return { success: false, error: 'Question cannot be empty.' };
+    }
+
+    const { askGroq } = await import('@/lib/groq');
+    const result = await askGroq(prompt.trim(), history);
+
+    return {
+      success: true,
+      answer: result.answer,
+      modelUsed: result.modelUsed,
+      error: result.error,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

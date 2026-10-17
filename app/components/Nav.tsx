@@ -55,6 +55,16 @@ export default function Nav() {
           </li>
           <li>
             <Link
+              href="/intelligence"
+              className={`nav-link${pathname === '/intelligence' ? ' active' : ''}`}
+              onClick={() => setOpen(false)}
+            >
+              <span style={{ marginRight: 4 }}>✨</span>
+              Intelligence
+            </Link>
+          </li>
+          <li>
+            <Link
               href="/admin"
               className={`nav-link admin-link${pathname === '/admin' ? ' active' : ''}`}
               onClick={() => setOpen(false)}
