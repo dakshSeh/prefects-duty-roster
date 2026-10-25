@@ -32,7 +32,7 @@ const TOOLS: Groq.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: 'get_current_roster',
       description: 'Fetches the active duty board roster, section breakdown, unassigned posts, duplicates, and ceremonial roles (Drumbeat, Command, Pledge).',
-      parameters: { type: 'object', properties: {} },
+      parameters: { type: 'object', properties: {}, required: [] },
     },
   },
   {
@@ -40,7 +40,7 @@ const TOOLS: Groq.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: 'get_workload_distribution',
       description: 'Calculates the duty count per prefect in the current roster and across historical snapshots. Identifies unassigned prefects and evaluates roster balance.',
-      parameters: { type: 'object', properties: {} },
+      parameters: { type: 'object', properties: {}, required: [] },
     },
   },
   {
@@ -63,7 +63,7 @@ const TOOLS: Groq.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: 'get_attention_items',
       description: 'Surfaces actionable, verified administrative concerns: unassigned duties, missing ceremonial roles, duplicate simultaneous assignments, and recent unresolved feedback.',
-      parameters: { type: 'object', properties: {} },
+      parameters: { type: 'object', properties: {}, required: [] },
     },
   },
   {
@@ -71,7 +71,7 @@ const TOOLS: Groq.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: 'get_consecutive_and_repetition',
       description: 'Analyzes past rosters to detect prefects who have repeatedly received the exact same duty location or section.',
-      parameters: { type: 'object', properties: {} },
+      parameters: { type: 'object', properties: {}, required: [] },
     },
   },
 ];
@@ -120,7 +120,7 @@ GROQ_API_KEY=gsk_your_actual_key_here
 
   const groq = new Groq({ apiKey });
 
-  const messages: Groq.Chat.Completions.ChatCompletionMessageParam[] = [
+  const initialMessages: Groq.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: 'system', content: SYSTEM_PROMPT },
     ...history.slice(-6).map((m) => ({
       role: m.role as 'user' | 'assistant',
@@ -136,89 +136,115 @@ GROQ_API_KEY=gsk_your_actual_key_here
 
   for (const model of modelsToTry) {
     try {
-      // First turn: model decides whether to call tools
-      let response = await groq.chat.completions.create({
+      const currentMessages: Groq.Chat.Completions.ChatCompletionMessageParam[] = [...initialMessages];
+      let step = 0;
+      const MAX_STEPS = 4;
+
+      while (step < MAX_STEPS) {
+        step++;
+
+        // Always provide tools and tool_choice: 'auto' so Groq never rejects sequential tool invocations
+        const response = await groq.chat.completions.create({
+          model,
+          messages: currentMessages,
+          tools: TOOLS,
+          tool_choice: 'auto',
+          temperature: 0.2,
+          max_tokens: 1500,
+        });
+
+        const choice = response.choices[0];
+        if (!choice) break;
+
+        const message = choice.message;
+
+        // If model wants to call tools, execute them and append to conversation history
+        if (message.tool_calls && message.tool_calls.length > 0) {
+          currentMessages.push(message);
+
+          for (const toolCall of message.tool_calls) {
+            if (toolCall.type === 'function') {
+              const fnName = toolCall.function.name;
+              let parsedArgs = {};
+              try {
+                parsedArgs = toolCall.function.arguments ? JSON.parse(toolCall.function.arguments) : {};
+              } catch {
+                parsedArgs = {};
+              }
+
+              const toolResult = await executeTool(fnName, parsedArgs);
+
+              currentMessages.push({
+                role: 'tool',
+                tool_call_id: toolCall.id,
+                content: JSON.stringify(toolResult),
+              });
+            }
+          }
+          // Continue to next turn so model can either call another tool or synthesize the answer
+          continue;
+        }
+
+        // Model generated its final text answer
+        if (message.content && message.content.trim()) {
+          return {
+            answer: message.content,
+            modelUsed: model,
+          };
+        }
+
+        break;
+      }
+
+      // If loop completed without a final text response, prompt for final synthesis with tools still defined
+      const finalSynthesis = await groq.chat.completions.create({
         model,
-        messages,
+        messages: [
+          ...currentMessages,
+          {
+            role: 'user',
+            content: 'Please summarize your findings based on the retrieved data above in clear Markdown.',
+          },
+        ],
         tools: TOOLS,
         tool_choice: 'auto',
         temperature: 0.2,
         max_tokens: 1500,
       });
 
-      let choice = response.choices[0];
-
-      // If model wants to call tools, execute them and return the results
-      if (choice.message.tool_calls && choice.message.tool_calls.length > 0) {
-        const toolCallMessages: Groq.Chat.Completions.ChatCompletionMessageParam[] = [
-          choice.message,
-        ];
-
-        for (const toolCall of choice.message.tool_calls) {
-          if (toolCall.type === 'function') {
-            const fnName = toolCall.function.name;
-            let parsedArgs = {};
-            try {
-              parsedArgs = toolCall.function.arguments ? JSON.parse(toolCall.function.arguments) : {};
-            } catch {
-              parsedArgs = {};
-            }
-
-            const toolResult = await executeTool(fnName, parsedArgs);
-
-            toolCallMessages.push({
-              role: 'tool',
-              tool_call_id: toolCall.id,
-              content: JSON.stringify(toolResult),
-            });
-          }
-        }
-
-        // Second turn: model explains the tool results concisely
-        const finalResponse = await groq.chat.completions.create({
-          model,
-          messages: [...messages, ...toolCallMessages],
-          temperature: 0.2,
-          max_tokens: 1500,
-        });
-
+      const finalContent = finalSynthesis.choices[0]?.message?.content;
+      if (finalContent && finalContent.trim()) {
         return {
-          answer: finalResponse.choices[0]?.message?.content || 'No response generated.',
+          answer: finalContent,
           modelUsed: model,
         };
       }
-
-      return {
-        answer: choice.message.content || 'No response generated.',
-        modelUsed: model,
-      };
     } catch (err: unknown) {
       lastError = err instanceof Error ? err.message : String(err);
+      console.warn(`Groq completion error with model ${model}:`, lastError);
 
-      // If model is decommissioned or not found, try the next fallback model
-      if (lastError.includes('model_decommissioned') || lastError.includes('model_not_found') || lastError.includes('does not exist')) {
-        console.warn(`Model ${model} decommissioned/unavailable. Trying next fallback...`);
+      // If rate limit, try next model first before giving up
+      if (lastError.includes('rate_limit_exceeded') || lastError.includes('429')) {
+        console.warn(`Rate limit on ${model}, trying fallback...`);
         continue;
       }
 
-      // If rate limit, break and report
-      if (lastError.includes('rate_limit_exceeded') || lastError.includes('429')) {
-        return {
-          answer: `### ⏳ Rate Limit Reached
-Groq's request limit was momentarily reached. Please wait a few seconds and try your question again.`,
-          modelUsed: model,
-          error: 'RATE_LIMIT',
-        };
-      }
-
-      // Other error, break and report
-      break;
+      // If decommissioned, tool error, or any invalid request, try fallback model
+      continue;
     }
   }
 
+  // If all models failed with a rate limit
+  if (lastError.includes('rate_limit_exceeded') || lastError.includes('429')) {
+    return {
+      answer: `### ⏳ Rate Limit Reached\nGroq's request limit was momentarily reached. Please wait a few seconds and try your question again.`,
+      modelUsed: DEFAULT_GROQ_MODEL,
+      error: 'RATE_LIMIT',
+    };
+  }
+
   return {
-    answer: `### ⚠️ Assistant Temporarily Unavailable
-An error occurred while contacting the Groq AI service: ${lastError}. All regular duty board operations remain unaffected.`,
+    answer: `### ⚠️ Assistant Temporarily Unavailable\nAn error occurred while contacting the Groq AI service: ${lastError}. All regular duty board operations remain unaffected.`,
     modelUsed: DEFAULT_GROQ_MODEL,
     error: lastError,
   };
