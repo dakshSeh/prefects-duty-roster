@@ -36,10 +36,6 @@ export default function RootLayout({
             <p style={{ margin: 0 }}>Have a great duty!</p>
           </div>
         </footer>
-
-        <div className="print-footer">
-          Visit <a href="https://prefectshas.vercel.app/">https://prefectshas.vercel.app/</a> for reference and suggestions of the Prefectorial Council.
-        </div>
       </body>
     </html>
   );

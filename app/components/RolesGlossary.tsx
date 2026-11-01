@@ -16,7 +16,7 @@ export default function RolesGlossary({ assignments }: RolesGlossaryProps) {
   };
 
   return (
-    <section className="card roles-glossary-card">
+    <section className="card roles-glossary-card no-print">
       <div className="card-header">
         <div className="glossary-header-content">
           <h2 className="card-title">Assembly Ceremonial Duties & Symbols</h2>

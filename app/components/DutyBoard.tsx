@@ -256,6 +256,22 @@ export default function DutyBoard() {
         </div>
       )}
 
+      {/* Official Council Print Header (Print Only) */}
+      <div className="print-header-banner print-only">
+        <div className="print-header-center">
+          <img
+            src="/school-crest.jpg"
+            alt="Holy Angel School Hisar"
+            className="print-school-logo"
+          />
+          <h1 className="print-council-title">THE PREFECTORIAL COUNCIL • OFFICIAL ROSTER</h1>
+          <div className="print-issued-subtitle">
+            Issued on {new Date().toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+          </div>
+        </div>
+        <div className="print-header-rule" />
+      </div>
+
       <div id="duty-sections">
         {SECTION_ORDER.map((section) => {
           const sectionAssignments = assignments.filter((a) => a.section === section);
@@ -263,13 +279,14 @@ export default function DutyBoard() {
             <section key={section} className="duty-section card">
               <div className="card-header">
                 <h2 className="card-title">{section}</h2>
+                <span className="print-section-badge print-only">{sectionAssignments.length} Posts</span>
               </div>
               <div className="card-body">
                 <table className="duty-table">
                   <thead>
                     <tr>
-                      <th style={{ width: '40px' }} className="no-print">#</th>
-                      <th style={{ width: '38%' }}>Location</th>
+                      <th style={{ width: '36px' }} className="col-idx">#</th>
+                      <th style={{ width: '45%' }}>Location / Post</th>
                       <th>Assigned Prefect</th>
                       {isEditing && (
                         <th className="col-roles no-print" style={{ width: '230px' }}>
@@ -282,7 +299,7 @@ export default function DutyBoard() {
                   <tbody>
                     {sectionAssignments.map((duty, idx) => (
                       <tr key={idx} className={duty.special_role ? 'row-with-role' : ''}>
-                        <td className="row-number no-print">{idx + 1}</td>
+                        <td className="row-number col-idx">{idx + 1}</td>
                         <td
                           className={isEditing ? 'cell-editable' : ''}
                           contentEditable={isEditing}
